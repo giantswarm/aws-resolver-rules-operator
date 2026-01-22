@@ -826,10 +826,19 @@ var _ = Describe("KarpenterMachinePool reconciler", func() {
 							Tags: map[string]string{
 								"one-tag": "only-for-karpenter",
 							},
-							// cluster-aws sets maxPods in the node userdata and here; the EC2NodeClass
-							// must not get it, or Karpenter replaces every existing node as drifted
 							Kubelet: &karpenterinfra.KubeletConfiguration{
 								MaxPods: ptr.To(int32(110)),
+								SystemReserved: map[string]string{
+									"cpu":    "100m",
+									"memory": "256Mi",
+								},
+								KubeReserved: map[string]string{
+									"cpu":    "200m",
+									"memory": "512Mi",
+								},
+								EvictionHard: map[string]string{
+									"memory.available": "200Mi",
+								},
 							},
 						},
 						NodePool: &karpenterinfra.NodePoolSpec{
@@ -1201,14 +1210,14 @@ var _ = Describe("KarpenterMachinePool reconciler", func() {
 
 								ExpectUnstructured(ec2nodeclassList.Items[0], "spec", "kubelet").To(
 									gstruct.MatchAllKeys(gstruct.Keys{
+										"maxPods": BeEquivalentTo(110),
 										"systemReserved": gstruct.MatchAllKeys(gstruct.Keys{
-											"cpu":    Equal("250m"),
-											"memory": Equal("384Mi"),
+											"cpu":    Equal("100m"),
+											"memory": Equal("256Mi"),
 										}),
 										"kubeReserved": gstruct.MatchAllKeys(gstruct.Keys{
-											"cpu":               Equal("350m"),
-											"memory":            Equal("1280Mi"),
-											"ephemeral-storage": Equal("1024Mi"),
+											"cpu":    Equal("200m"),
+											"memory": Equal("512Mi"),
 										}),
 										"evictionHard": gstruct.MatchAllKeys(gstruct.Keys{
 											"memory.available": Equal("200Mi"),

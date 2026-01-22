@@ -602,7 +602,7 @@ func (r *KarpenterMachinePoolReconciler) createOrUpdateEC2NodeClass(ctx context.
 			SubnetSelectorTerms:        toKarpenterSubnetSelectorTerms(karpenterMachinePool.Spec.EC2NodeClass.SubnetSelectorTerms),
 			UserData:                   userData,
 			Tags:                       mergeMaps(additionalTags, karpenterMachinePool.Spec.EC2NodeClass.Tags),
-			Kubelet:                    ec2NodeClassKubelet(karpenterMachinePool.Spec.EC2NodeClass.Kubelet, isEKS),
+			Kubelet:                    toKarpenterKubelet(karpenterMachinePool.Spec.EC2NodeClass.Kubelet),
 		}
 
 		ec2NodeClass.Spec = spec
@@ -623,33 +623,6 @@ func (r *KarpenterMachinePoolReconciler) createOrUpdateEC2NodeClass(ctx context.
 	return nil
 }
 
-// ec2NodeClassKubelet returns the kubelet configuration of the EC2NodeClass: fixed reserved
-// resources and eviction thresholds, plus the KarpenterMachinePool's maxPods on EKS clusters.
-//
-// On EKS, Karpenter renders the nodeadm userdata itself, so the EC2NodeClass is the only place to
-// set maxPods. Without it, Karpenter uses the AWS VPC CNI's ENI formula, which doesn't match
-// Cilium's ENI IPAM. On CAPA, the node userdata sets maxPods, and passing it here too would change
-// every existing EC2NodeClass and make Karpenter replace their nodes as drifted.
-func ec2NodeClassKubelet(kubelet *v1alpha1.KubeletConfiguration, isEKS bool) *karpawsv1.KubeletConfiguration {
-	cfg := &karpawsv1.KubeletConfiguration{
-		SystemReserved: map[string]string{
-			"cpu":    "250m",
-			"memory": "384Mi",
-		},
-		KubeReserved: map[string]string{
-			"cpu":               "350m",
-			"memory":            "1280Mi",
-			"ephemeral-storage": "1024Mi",
-		},
-		EvictionHard: map[string]string{
-			"memory.available": "200Mi",
-		},
-	}
-	if isEKS && kubelet != nil {
-		cfg.MaxPods = kubelet.MaxPods
-	}
-	return cfg
-}
 
 // mergeMaps combines multiple maps, with later maps taking precedence for duplicate keys
 func mergeMaps[A comparable, B any](maps ...map[A]B) map[A]B {
@@ -875,6 +848,27 @@ func toKarpenterMetadataOptions(src *v1alpha1.MetadataOptions) *karpawsv1.Metada
 		HTTPProtocolIPv6:        src.HTTPProtocolIPv6,
 		HTTPPutResponseHopLimit: src.HTTPPutResponseHopLimit,
 		HTTPTokens:              src.HTTPTokens,
+	}
+}
+
+func toKarpenterKubelet(src *v1alpha1.KubeletConfiguration) *karpawsv1.KubeletConfiguration {
+	if src == nil {
+		return nil
+	}
+
+	return &karpawsv1.KubeletConfiguration{
+		ClusterDNS:                  src.ClusterDNS,
+		MaxPods:                     src.MaxPods,
+		PodsPerCore:                 src.PodsPerCore,
+		SystemReserved:              src.SystemReserved,
+		KubeReserved:                src.KubeReserved,
+		EvictionHard:                src.EvictionHard,
+		EvictionSoft:                src.EvictionSoft,
+		EvictionSoftGracePeriod:     src.EvictionSoftGracePeriod,
+		EvictionMaxPodGracePeriod:   src.EvictionMaxPodGracePeriod,
+		ImageGCHighThresholdPercent: src.ImageGCHighThresholdPercent,
+		ImageGCLowThresholdPercent:  src.ImageGCLowThresholdPercent,
+		CPUCFSQuota:                 src.CPUCFSQuota,
 	}
 }
 
