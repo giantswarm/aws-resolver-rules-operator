@@ -11,6 +11,17 @@ spec:
       {{- include "labels.selector" . | nindent 6 }}
   egress:
     - {}
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: alloy
+      ports:
+        - port: 8080
+          protocol: TCP
   policyTypes:
     - Egress
     - Ingress
