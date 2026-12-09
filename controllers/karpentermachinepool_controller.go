@@ -261,7 +261,7 @@ func (r *KarpenterMachinePoolReconciler) Reconcile(ctx context.Context, req reco
 	conditions.MarkVersionSkewPolicySatisfied(karpenterMachinePool)
 
 	// Create or update Karpenter custom resources in the workload cluster.
-	if err := r.createOrUpdateKarpenterResources(ctx, logger, cluster, karpenterMachinePool, machinePool, additionalTags, amiFamily, userData, isEKS); err != nil {
+	if err := r.createOrUpdateKarpenterResources(ctx, logger, cluster, karpenterMachinePool, machinePool, additionalTags, amiFamily, userData); err != nil {
 		logger.Error(err, "failed to create or update Karpenter custom resources in the workload cluster")
 		conditions.MarkKarpenterMachinePoolNotReady(karpenterMachinePool, conditions.NotReadyReason, fmt.Sprintf("Failed to create or update Karpenter resources: %v", err))
 		karpenterMachinePool.Status.Ready = false
@@ -558,14 +558,14 @@ func (r *KarpenterMachinePoolReconciler) getControlPlaneVersion(ctx context.Cont
 }
 
 // createOrUpdateKarpenterResources creates or updates the Karpenter NodePool and EC2NodeClass custom resources in the workload cluster.
-func (r *KarpenterMachinePoolReconciler) createOrUpdateKarpenterResources(ctx context.Context, logger logr.Logger, cluster *clusterv1.Cluster, karpenterMachinePool *v1alpha1.KarpenterMachinePool, machinePool *clusterv1.MachinePool, additionalTags capa.Tags, amiFamily, userData *string, isEKS bool) error {
+func (r *KarpenterMachinePoolReconciler) createOrUpdateKarpenterResources(ctx context.Context, logger logr.Logger, cluster *clusterv1.Cluster, karpenterMachinePool *v1alpha1.KarpenterMachinePool, machinePool *clusterv1.MachinePool, additionalTags capa.Tags, amiFamily, userData *string) error {
 	workloadClusterClient, err := r.clusterClientGetter(ctx, "", r.client, client.ObjectKeyFromObject(cluster))
 	if err != nil {
 		return fmt.Errorf("failed to get workload cluster client: %w", err)
 	}
 
 	// Create or update EC2NodeClass
-	if err := r.createOrUpdateEC2NodeClass(ctx, logger, workloadClusterClient, karpenterMachinePool, additionalTags, amiFamily, userData, isEKS); err != nil {
+	if err := r.createOrUpdateEC2NodeClass(ctx, logger, workloadClusterClient, karpenterMachinePool, additionalTags, amiFamily, userData); err != nil {
 		conditions.MarkEC2NodeClassNotCreated(karpenterMachinePool, conditions.EC2NodeClassCreationFailedReason, fmt.Sprintf("%v", err))
 		return fmt.Errorf("failed to create or update EC2NodeClass: %w", err)
 	}
@@ -584,7 +584,7 @@ func (r *KarpenterMachinePoolReconciler) createOrUpdateKarpenterResources(ctx co
 // createOrUpdateEC2NodeClass creates or updates the EC2NodeClass resource in the workload cluster
 // EC2NodeClass defines the EC2-specific configuration for nodes that Karpenter will provision,
 // including AMI selection, instance profiles, security groups, and user data.
-func (r *KarpenterMachinePoolReconciler) createOrUpdateEC2NodeClass(ctx context.Context, logger logr.Logger, workloadClusterClient client.Client, karpenterMachinePool *v1alpha1.KarpenterMachinePool, additionalTags capa.Tags, amiFamily, userData *string, isEKS bool) error {
+func (r *KarpenterMachinePoolReconciler) createOrUpdateEC2NodeClass(ctx context.Context, logger logr.Logger, workloadClusterClient client.Client, karpenterMachinePool *v1alpha1.KarpenterMachinePool, additionalTags capa.Tags, amiFamily, userData *string) error {
 	ec2NodeClass := &karpawsv1.EC2NodeClass{}
 	ec2NodeClass.SetName(karpenterMachinePool.Name)
 	ec2NodeClass.SetNamespace("")
@@ -622,7 +622,6 @@ func (r *KarpenterMachinePoolReconciler) createOrUpdateEC2NodeClass(ctx context.
 
 	return nil
 }
-
 
 // mergeMaps combines multiple maps, with later maps taking precedence for duplicate keys
 func mergeMaps[A comparable, B any](maps ...map[A]B) map[A]B {
@@ -851,25 +850,15 @@ func toKarpenterMetadataOptions(src *v1alpha1.MetadataOptions) *karpawsv1.Metada
 	}
 }
 
+// toKarpenterKubelet converts the type instead of copying field by field, so the build breaks
+// when the two types stop matching, rather than a field being dropped or swapped silently.
 func toKarpenterKubelet(src *v1alpha1.KubeletConfiguration) *karpawsv1.KubeletConfiguration {
 	if src == nil {
 		return nil
 	}
 
-	return &karpawsv1.KubeletConfiguration{
-		ClusterDNS:                  src.ClusterDNS,
-		MaxPods:                     src.MaxPods,
-		PodsPerCore:                 src.PodsPerCore,
-		SystemReserved:              src.SystemReserved,
-		KubeReserved:                src.KubeReserved,
-		EvictionHard:                src.EvictionHard,
-		EvictionSoft:                src.EvictionSoft,
-		EvictionSoftGracePeriod:     src.EvictionSoftGracePeriod,
-		EvictionMaxPodGracePeriod:   src.EvictionMaxPodGracePeriod,
-		ImageGCHighThresholdPercent: src.ImageGCHighThresholdPercent,
-		ImageGCLowThresholdPercent:  src.ImageGCLowThresholdPercent,
-		CPUCFSQuota:                 src.CPUCFSQuota,
-	}
+	kubelet := karpawsv1.KubeletConfiguration(*src)
+	return &kubelet
 }
 
 func toKarpenterRequirements(src []v1alpha1.NodeSelectorRequirementWithMinValues) []karpv1.NodeSelectorRequirementWithMinValues {

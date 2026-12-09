@@ -2517,7 +2517,7 @@ var _ = Describe("KarpenterMachinePool reconciler", func() {
 				Expect(k8sClient.Update(ctx, karpenterMachinePool)).To(Succeed())
 			})
 
-			It("does not set maxPods on the EC2NodeClass", func() {
+			It("does not set a kubelet configuration on the EC2NodeClass", func() {
 				Expect(reconcileErr).NotTo(HaveOccurred())
 
 				ec2nodeclassList := &unstructured.UnstructuredList{}
@@ -2530,9 +2530,9 @@ var _ = Describe("KarpenterMachinePool reconciler", func() {
 				Expect(k8sClient.List(ctx, ec2nodeclassList)).To(Succeed())
 				Expect(ec2nodeclassList.Items).To(HaveLen(1))
 
-				_, found, err := unstructured.NestedFieldNoCopy(ec2nodeclassList.Items[0].Object, "spec", "kubelet", "maxPods")
+				_, found, err := unstructured.NestedFieldNoCopy(ec2nodeclassList.Items[0].Object, "spec", "kubelet")
 				Expect(err).NotTo(HaveOccurred())
-				Expect(found).To(BeFalse(), "expected no maxPods when the KarpenterMachinePool sets no kubelet configuration")
+				Expect(found).To(BeFalse(), "expected no kubelet configuration when the KarpenterMachinePool sets none")
 			})
 		})
 
