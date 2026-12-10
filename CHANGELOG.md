@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Carry the KarpenterMachinePool's kubelet `maxPods` to the EC2NodeClass on EKS clusters, where Karpenter renders the node userdata.
+
 ## [0.30.1] - 2026-11-18
 
 ### Fixed
