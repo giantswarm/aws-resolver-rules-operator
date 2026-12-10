@@ -602,20 +602,7 @@ func (r *KarpenterMachinePoolReconciler) createOrUpdateEC2NodeClass(ctx context.
 			SubnetSelectorTerms:        toKarpenterSubnetSelectorTerms(karpenterMachinePool.Spec.EC2NodeClass.SubnetSelectorTerms),
 			UserData:                   userData,
 			Tags:                       mergeMaps(additionalTags, karpenterMachinePool.Spec.EC2NodeClass.Tags),
-			Kubelet: &karpawsv1.KubeletConfiguration{
-				SystemReserved: map[string]string{
-					"cpu":    "250m",
-					"memory": "384Mi",
-				},
-				KubeReserved: map[string]string{
-					"cpu":               "350m",
-					"memory":            "1280Mi",
-					"ephemeral-storage": "1024Mi",
-				},
-				EvictionHard: map[string]string{
-					"memory.available": "200Mi",
-				},
-			},
+			Kubelet:                    toKarpenterKubelet(karpenterMachinePool.Spec.EC2NodeClass.Kubelet),
 		}
 
 		ec2NodeClass.Spec = spec
@@ -861,6 +848,17 @@ func toKarpenterMetadataOptions(src *v1alpha1.MetadataOptions) *karpawsv1.Metada
 		HTTPPutResponseHopLimit: src.HTTPPutResponseHopLimit,
 		HTTPTokens:              src.HTTPTokens,
 	}
+}
+
+// toKarpenterKubelet converts the type instead of copying field by field, so the build breaks
+// when the two types stop matching, rather than a field being dropped or swapped silently.
+func toKarpenterKubelet(src *v1alpha1.KubeletConfiguration) *karpawsv1.KubeletConfiguration {
+	if src == nil {
+		return nil
+	}
+
+	kubelet := karpawsv1.KubeletConfiguration(*src)
+	return &kubelet
 }
 
 func toKarpenterRequirements(src []v1alpha1.NodeSelectorRequirementWithMinValues) []karpv1.NodeSelectorRequirementWithMinValues {

@@ -826,6 +826,20 @@ var _ = Describe("KarpenterMachinePool reconciler", func() {
 							Tags: map[string]string{
 								"one-tag": "only-for-karpenter",
 							},
+							Kubelet: &karpenterinfra.KubeletConfiguration{
+								MaxPods: ptr.To(int32(110)),
+								SystemReserved: map[string]string{
+									"cpu":    "100m",
+									"memory": "256Mi",
+								},
+								KubeReserved: map[string]string{
+									"cpu":    "200m",
+									"memory": "512Mi",
+								},
+								EvictionHard: map[string]string{
+									"memory.available": "200Mi",
+								},
+							},
 						},
 						NodePool: &karpenterinfra.NodePoolSpec{
 							Template: karpenterinfra.NodeClaimTemplate{
@@ -1196,14 +1210,14 @@ var _ = Describe("KarpenterMachinePool reconciler", func() {
 
 								ExpectUnstructured(ec2nodeclassList.Items[0], "spec", "kubelet").To(
 									gstruct.MatchAllKeys(gstruct.Keys{
+										"maxPods": BeEquivalentTo(110),
 										"systemReserved": gstruct.MatchAllKeys(gstruct.Keys{
-											"cpu":    Equal("250m"),
-											"memory": Equal("384Mi"),
+											"cpu":    Equal("100m"),
+											"memory": Equal("256Mi"),
 										}),
 										"kubeReserved": gstruct.MatchAllKeys(gstruct.Keys{
-											"cpu":               Equal("350m"),
-											"memory":            Equal("1280Mi"),
-											"ephemeral-storage": Equal("1024Mi"),
+											"cpu":    Equal("200m"),
+											"memory": Equal("512Mi"),
 										}),
 										"evictionHard": gstruct.MatchAllKeys(gstruct.Keys{
 											"memory.available": Equal("200Mi"),
@@ -2406,6 +2420,9 @@ var _ = Describe("KarpenterMachinePool reconciler", func() {
 						SubnetSelectorTerms: []karpenterinfra.SubnetSelectorTerm{
 							{Tags: map[string]string{"karpenter.sh/discovery": ClusterName}},
 						},
+						Kubelet: &karpenterinfra.KubeletConfiguration{
+							MaxPods: ptr.To(int32(110)),
+						},
 					},
 					NodePool: &karpenterinfra.NodePoolSpec{
 						Template: karpenterinfra.NodeClaimTemplate{
@@ -2474,6 +2491,49 @@ var _ = Describe("KarpenterMachinePool reconciler", func() {
 			_, found, err := unstructured.NestedString(ec2nodeclassList.Items[0].Object, "spec", "userData")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(found).To(BeFalse())
+		})
+
+		It("carries maxPods to the EC2NodeClass", func() {
+			Expect(reconcileErr).NotTo(HaveOccurred())
+
+			ec2nodeclassList := &unstructured.UnstructuredList{}
+			ec2nodeclassList.SetGroupVersionKind(schema.GroupVersionKind{
+				Group:   controllers.EC2NodeClassAPIGroup,
+				Kind:    "EC2NodeClassList",
+				Version: "v1",
+			})
+
+			Expect(k8sClient.List(ctx, ec2nodeclassList)).To(Succeed())
+			Expect(ec2nodeclassList.Items).To(HaveLen(1))
+
+			ExpectUnstructured(ec2nodeclassList.Items[0], "spec", "kubelet", "maxPods").To(BeEquivalentTo(110))
+		})
+
+		When("the KarpenterMachinePool sets no kubelet configuration", func() {
+			BeforeEach(func() {
+				karpenterMachinePool := &karpenterinfra.KarpenterMachinePool{}
+				Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: KarpenterMachinePoolName}, karpenterMachinePool)).To(Succeed())
+				karpenterMachinePool.Spec.EC2NodeClass.Kubelet = nil
+				Expect(k8sClient.Update(ctx, karpenterMachinePool)).To(Succeed())
+			})
+
+			It("does not set a kubelet configuration on the EC2NodeClass", func() {
+				Expect(reconcileErr).NotTo(HaveOccurred())
+
+				ec2nodeclassList := &unstructured.UnstructuredList{}
+				ec2nodeclassList.SetGroupVersionKind(schema.GroupVersionKind{
+					Group:   controllers.EC2NodeClassAPIGroup,
+					Kind:    "EC2NodeClassList",
+					Version: "v1",
+				})
+
+				Expect(k8sClient.List(ctx, ec2nodeclassList)).To(Succeed())
+				Expect(ec2nodeclassList.Items).To(HaveLen(1))
+
+				_, found, err := unstructured.NestedFieldNoCopy(ec2nodeclassList.Items[0].Object, "spec", "kubelet")
+				Expect(err).NotTo(HaveOccurred())
+				Expect(found).To(BeFalse(), "expected no kubelet configuration when the KarpenterMachinePool sets none")
+			})
 		})
 
 		It("does not write any bootstrap data to S3", func() {
