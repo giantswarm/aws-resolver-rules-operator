@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Use the KarpenterMachinePool's kubelet configuration for the EC2NodeClass on all clusters instead of hardcoded reserved resources and eviction thresholds. Existing Karpenter nodes get replaced once as drifted.
+
 ### Fixed
 
 - Carry the KarpenterMachinePool's kubelet `maxPods` to the EC2NodeClass on EKS clusters, where Karpenter renders the node userdata.
