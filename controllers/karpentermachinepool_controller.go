@@ -10,6 +10,8 @@ import (
 	"time"
 
 	karpawsv1 "github.com/aws/karpenter-provider-aws/pkg/apis/v1"
+	"github.com/blang/semver/v4"
+	"github.com/giantswarm/k8smetadata/pkg/label"
 	"github.com/go-logr/logr"
 	v1 "k8s.io/api/core/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
@@ -55,6 +57,11 @@ const (
 	// Format: s3://<bucket>/<prefix>/<machine-pool-name>
 	S3ObjectPrefix = "karpenter-machine-pool"
 )
+
+// The first CAPA release whose `KarpenterMachinePool` kubelet configuration is passed to the
+// EC2NodeClass as it is. Any change to it makes Karpenter replace all nodes, so older releases keep
+// the hardcoded one and only switch with an upgrade that replaces the nodes anyway.
+var kubeletPassThroughMinimumCAPARelease = semver.MustParse("37.0.0")
 
 type KarpenterMachinePoolReconciler struct {
 	awsClients resolver.AWSClients
@@ -260,8 +267,13 @@ func (r *KarpenterMachinePoolReconciler) Reconcile(ctx context.Context, req reco
 	// Mark version skew as valid
 	conditions.MarkVersionSkewPolicySatisfied(karpenterMachinePool)
 
+	kubelet := toKarpenterKubelet(karpenterMachinePool.Spec.EC2NodeClass.Kubelet)
+	if !isEKS && !isKubeletPassThroughRelease(logger, karpenterMachinePool) {
+		kubelet = legacyEC2NodeClassKubelet()
+	}
+
 	// Create or update Karpenter custom resources in the workload cluster.
-	if err := r.createOrUpdateKarpenterResources(ctx, logger, cluster, karpenterMachinePool, machinePool, additionalTags, amiFamily, userData); err != nil {
+	if err := r.createOrUpdateKarpenterResources(ctx, logger, cluster, karpenterMachinePool, machinePool, additionalTags, amiFamily, userData, kubelet); err != nil {
 		logger.Error(err, "failed to create or update Karpenter custom resources in the workload cluster")
 		conditions.MarkKarpenterMachinePoolNotReady(karpenterMachinePool, conditions.NotReadyReason, fmt.Sprintf("Failed to create or update Karpenter resources: %v", err))
 		karpenterMachinePool.Status.Ready = false
@@ -558,14 +570,14 @@ func (r *KarpenterMachinePoolReconciler) getControlPlaneVersion(ctx context.Cont
 }
 
 // createOrUpdateKarpenterResources creates or updates the Karpenter NodePool and EC2NodeClass custom resources in the workload cluster.
-func (r *KarpenterMachinePoolReconciler) createOrUpdateKarpenterResources(ctx context.Context, logger logr.Logger, cluster *clusterv1.Cluster, karpenterMachinePool *v1alpha1.KarpenterMachinePool, machinePool *clusterv1.MachinePool, additionalTags capa.Tags, amiFamily, userData *string) error {
+func (r *KarpenterMachinePoolReconciler) createOrUpdateKarpenterResources(ctx context.Context, logger logr.Logger, cluster *clusterv1.Cluster, karpenterMachinePool *v1alpha1.KarpenterMachinePool, machinePool *clusterv1.MachinePool, additionalTags capa.Tags, amiFamily, userData *string, kubelet *karpawsv1.KubeletConfiguration) error {
 	workloadClusterClient, err := r.clusterClientGetter(ctx, "", r.client, client.ObjectKeyFromObject(cluster))
 	if err != nil {
 		return fmt.Errorf("failed to get workload cluster client: %w", err)
 	}
 
 	// Create or update EC2NodeClass
-	if err := r.createOrUpdateEC2NodeClass(ctx, logger, workloadClusterClient, karpenterMachinePool, additionalTags, amiFamily, userData); err != nil {
+	if err := r.createOrUpdateEC2NodeClass(ctx, logger, workloadClusterClient, karpenterMachinePool, additionalTags, amiFamily, userData, kubelet); err != nil {
 		conditions.MarkEC2NodeClassNotCreated(karpenterMachinePool, conditions.EC2NodeClassCreationFailedReason, fmt.Sprintf("%v", err))
 		return fmt.Errorf("failed to create or update EC2NodeClass: %w", err)
 	}
@@ -584,7 +596,7 @@ func (r *KarpenterMachinePoolReconciler) createOrUpdateKarpenterResources(ctx co
 // createOrUpdateEC2NodeClass creates or updates the EC2NodeClass resource in the workload cluster
 // EC2NodeClass defines the EC2-specific configuration for nodes that Karpenter will provision,
 // including AMI selection, instance profiles, security groups, and user data.
-func (r *KarpenterMachinePoolReconciler) createOrUpdateEC2NodeClass(ctx context.Context, logger logr.Logger, workloadClusterClient client.Client, karpenterMachinePool *v1alpha1.KarpenterMachinePool, additionalTags capa.Tags, amiFamily, userData *string) error {
+func (r *KarpenterMachinePoolReconciler) createOrUpdateEC2NodeClass(ctx context.Context, logger logr.Logger, workloadClusterClient client.Client, karpenterMachinePool *v1alpha1.KarpenterMachinePool, additionalTags capa.Tags, amiFamily, userData *string, kubelet *karpawsv1.KubeletConfiguration) error {
 	ec2NodeClass := &karpawsv1.EC2NodeClass{}
 	ec2NodeClass.SetName(karpenterMachinePool.Name)
 	ec2NodeClass.SetNamespace("")
@@ -602,7 +614,7 @@ func (r *KarpenterMachinePoolReconciler) createOrUpdateEC2NodeClass(ctx context.
 			SubnetSelectorTerms:        toKarpenterSubnetSelectorTerms(karpenterMachinePool.Spec.EC2NodeClass.SubnetSelectorTerms),
 			UserData:                   userData,
 			Tags:                       mergeMaps(additionalTags, karpenterMachinePool.Spec.EC2NodeClass.Tags),
-			Kubelet:                    toKarpenterKubelet(karpenterMachinePool.Spec.EC2NodeClass.Kubelet),
+			Kubelet:                    kubelet,
 		}
 
 		ec2NodeClass.Spec = spec
@@ -621,6 +633,44 @@ func (r *KarpenterMachinePoolReconciler) createOrUpdateEC2NodeClass(ctx context.
 	}
 
 	return nil
+}
+
+// isKubeletPassThroughRelease tells whether the CAPA release of the `KarpenterMachinePool` gets its
+// kubelet configuration passed to the EC2NodeClass. A missing or invalid release label keeps the
+// hardcoded one.
+func isKubeletPassThroughRelease(logger logr.Logger, karpenterMachinePool *v1alpha1.KarpenterMachinePool) bool {
+	releaseVersionLabelValue := karpenterMachinePool.Labels[label.ReleaseVersion]
+	releaseVersion, err := semver.ParseTolerant(releaseVersionLabelValue)
+	if err != nil {
+		logger.V(1).Info("Keeping the hardcoded kubelet configuration because the release label is missing or invalid",
+			"label", label.ReleaseVersion,
+			"value", releaseVersionLabelValue,
+			"minimumRelease", kubeletPassThroughMinimumCAPARelease.String(),
+			"error", err.Error())
+		return false
+	}
+
+	return releaseVersion.GE(kubeletPassThroughMinimumCAPARelease)
+}
+
+// legacyEC2NodeClassKubelet returns the kubelet configuration that CAPA releases before
+// `kubeletPassThroughMinimumCAPARelease` have always had. Remove it once no cluster uses such a
+// release.
+func legacyEC2NodeClassKubelet() *karpawsv1.KubeletConfiguration {
+	return &karpawsv1.KubeletConfiguration{
+		SystemReserved: map[string]string{
+			"cpu":    "250m",
+			"memory": "384Mi",
+		},
+		KubeReserved: map[string]string{
+			"cpu":               "350m",
+			"memory":            "1280Mi",
+			"ephemeral-storage": "1024Mi",
+		},
+		EvictionHard: map[string]string{
+			"memory.available": "200Mi",
+		},
+	}
 }
 
 // mergeMaps combines multiple maps, with later maps taking precedence for duplicate keys
