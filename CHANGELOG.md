@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Pass the KarpenterMachinePool's `spec.ec2NodeClass.kubelet` to the EC2NodeClass as it is, instead of hardcoded `systemReserved`, `kubeReserved` and `evictionHard` values. This applies on EKS clusters and on CAPA clusters whose KarpenterMachinePool has a `release.giantswarm.io/version` label of 37.0.0 or newer. Older CAPA releases keep the hardcoded values, because Karpenter replaces all nodes as drifted when the kubelet configuration changes, and they switch with the upgrade to v37, which replaces the nodes anyway. A KarpenterMachinePool without `kubelet` gets an EC2NodeClass without it.
+
 ### Fixed
 
 - Carry the KarpenterMachinePool's kubelet `maxPods` to the EC2NodeClass on EKS clusters, where Karpenter renders the node userdata.
