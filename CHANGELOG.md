@@ -9,8 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Carry the KarpenterMachinePool's kubelet `maxPods` to the EC2NodeClass on EKS clusters, where Karpenter renders the node userdata.
 - Allow the monitoring agent to scrape the operator metrics.
+
+## [0.31.0] - 2026-12-16
+
+### Changed
+
+- Pass the KarpenterMachinePool's `spec.ec2NodeClass.kubelet` to the EC2NodeClass as it is, instead of hardcoded `systemReserved`, `kubeReserved` and `evictionHard` values. This applies on EKS clusters and on CAPA clusters whose KarpenterMachinePool has a `release.giantswarm.io/version` label of 37.0.0 or newer. Older CAPA releases keep the hardcoded values, because Karpenter replaces all nodes as drifted when the kubelet configuration changes, and they switch with the upgrade to v37, which replaces the nodes anyway. A KarpenterMachinePool without `kubelet` gets an EC2NodeClass without it.
+
+### Fixed
+
+- Carry the KarpenterMachinePool's kubelet `maxPods` to the EC2NodeClass on EKS clusters, where Karpenter renders the node userdata.
 
 ## [0.30.1] - 2026-11-18
 
@@ -462,7 +471,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - changed: `app.giantswarm.io` label group was changed to `application.giantswarm.io`
 
-[Unreleased]: https://github.com/giantswarm/aws-resolver-rules-operator/compare/v0.30.1...HEAD
+[Unreleased]: https://github.com/giantswarm/aws-resolver-rules-operator/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/giantswarm/aws-resolver-rules-operator/compare/v0.30.1...v0.31.0
 [0.30.1]: https://github.com/giantswarm/aws-resolver-rules-operator/compare/v0.30.0...v0.30.1
 [0.30.0]: https://github.com/giantswarm/aws-resolver-rules-operator/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/giantswarm/aws-resolver-rules-operator/compare/v0.29.0...v0.29.1

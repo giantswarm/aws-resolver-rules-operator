@@ -8,6 +8,7 @@ import (
 	"path"
 	"time"
 
+	"github.com/giantswarm/k8smetadata/pkg/label"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/onsi/gomega/gstruct"
@@ -68,6 +69,35 @@ func (c *staleReadClient) Get(ctx context.Context, key client.ObjectKey, obj cli
 	return nil
 }
 
+func getEC2NodeClass(ctx context.Context) unstructured.Unstructured {
+	ec2NodeClass := unstructured.Unstructured{}
+	ec2NodeClass.SetGroupVersionKind(schema.GroupVersionKind{
+		Group:   controllers.EC2NodeClassAPIGroup,
+		Kind:    "EC2NodeClass",
+		Version: "v1",
+	})
+	Expect(k8sClient.Get(ctx, types.NamespacedName{Name: KarpenterMachinePoolName}, &ec2NodeClass)).To(Succeed())
+	return ec2NodeClass
+}
+
+// matchLegacyKubelet matches the hardcoded kubelet configuration of CAPA releases before v37.0.0
+func matchLegacyKubelet() gomegatypes.GomegaMatcher {
+	return gstruct.MatchAllKeys(gstruct.Keys{
+		"systemReserved": gstruct.MatchAllKeys(gstruct.Keys{
+			"cpu":    Equal("250m"),
+			"memory": Equal("384Mi"),
+		}),
+		"kubeReserved": gstruct.MatchAllKeys(gstruct.Keys{
+			"cpu":               Equal("350m"),
+			"memory":            Equal("1280Mi"),
+			"ephemeral-storage": Equal("1024Mi"),
+		}),
+		"evictionHard": gstruct.MatchAllKeys(gstruct.Keys{
+			"memory.available": Equal("200Mi"),
+		}),
+	})
+}
+
 // newReconcilerWithStaleRead returns a reconciler whose first read of the KarpenterMachinePool is
 // followed by another controller removing OtherFinalizer from it.
 func newReconcilerWithStaleRead(s3Client *resolverfakes.FakeS3Client, ec2Client *resolverfakes.FakeEC2Client) *controllers.KarpenterMachinePoolReconciler {
@@ -93,6 +123,18 @@ func newReconcilerWithStaleRead(s3Client *resolverfakes.FakeS3Client, ec2Client 
 		S3Client:  s3Client,
 		EC2Client: ec2Client,
 	})
+}
+
+// setKarpenterMachinePoolReleaseLabel sets the release label, or removes it if `releaseVersion` is nil
+func setKarpenterMachinePoolReleaseLabel(ctx context.Context, releaseVersion *string) {
+	karpenterMachinePool := &karpenterinfra.KarpenterMachinePool{}
+	Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: KarpenterMachinePoolName}, karpenterMachinePool)).To(Succeed())
+	if releaseVersion == nil {
+		delete(karpenterMachinePool.Labels, label.ReleaseVersion)
+	} else {
+		karpenterMachinePool.Labels[label.ReleaseVersion] = *releaseVersion
+	}
+	Expect(k8sClient.Update(ctx, karpenterMachinePool)).To(Succeed())
 }
 
 var _ = Describe("KarpenterMachinePool reconciler", func() {
@@ -779,6 +821,7 @@ var _ = Describe("KarpenterMachinePool reconciler", func() {
 						Name:      KarpenterMachinePoolName,
 						Labels: map[string]string{
 							clusterv1.ClusterNameLabel: ClusterName,
+							label.ReleaseVersion:       "37.0.0",
 						},
 						OwnerReferences: []metav1.OwnerReference{
 							{
@@ -826,10 +869,19 @@ var _ = Describe("KarpenterMachinePool reconciler", func() {
 							Tags: map[string]string{
 								"one-tag": "only-for-karpenter",
 							},
-							// cluster-aws sets maxPods in the node userdata and here; the EC2NodeClass
-							// must not get it, or Karpenter replaces every existing node as drifted
 							Kubelet: &karpenterinfra.KubeletConfiguration{
 								MaxPods: ptr.To(int32(110)),
+								SystemReserved: map[string]string{
+									"cpu":    "100m",
+									"memory": "256Mi",
+								},
+								KubeReserved: map[string]string{
+									"cpu":    "200m",
+									"memory": "512Mi",
+								},
+								EvictionHard: map[string]string{
+									"memory.available": "200Mi",
+								},
 							},
 						},
 						NodePool: &karpenterinfra.NodePoolSpec{
@@ -1201,20 +1253,56 @@ var _ = Describe("KarpenterMachinePool reconciler", func() {
 
 								ExpectUnstructured(ec2nodeclassList.Items[0], "spec", "kubelet").To(
 									gstruct.MatchAllKeys(gstruct.Keys{
+										"maxPods": BeEquivalentTo(110),
 										"systemReserved": gstruct.MatchAllKeys(gstruct.Keys{
-											"cpu":    Equal("250m"),
-											"memory": Equal("384Mi"),
+											"cpu":    Equal("100m"),
+											"memory": Equal("256Mi"),
 										}),
 										"kubeReserved": gstruct.MatchAllKeys(gstruct.Keys{
-											"cpu":               Equal("350m"),
-											"memory":            Equal("1280Mi"),
-											"ephemeral-storage": Equal("1024Mi"),
+											"cpu":    Equal("200m"),
+											"memory": Equal("512Mi"),
 										}),
 										"evictionHard": gstruct.MatchAllKeys(gstruct.Keys{
 											"memory.available": Equal("200Mi"),
 										}),
 									}),
 								)
+							})
+							When("the KarpenterMachinePool belongs to a newer CAPA release", func() {
+								BeforeEach(func() {
+									setKarpenterMachinePoolReleaseLabel(ctx, ptr.To("37.1.0"))
+								})
+								It("passes the KarpenterMachinePool's kubelet configuration to the EC2NodeClass", func() {
+									Expect(reconcileErr).NotTo(HaveOccurred())
+									ExpectUnstructured(getEC2NodeClass(ctx), "spec", "kubelet", "maxPods").To(BeEquivalentTo(110))
+								})
+							})
+							When("the KarpenterMachinePool belongs to a CAPA release before v37.0.0", func() {
+								BeforeEach(func() {
+									setKarpenterMachinePoolReleaseLabel(ctx, ptr.To("36.3.0"))
+								})
+								It("keeps the hardcoded kubelet configuration on the EC2NodeClass", func() {
+									Expect(reconcileErr).NotTo(HaveOccurred())
+									ExpectUnstructured(getEC2NodeClass(ctx), "spec", "kubelet").To(matchLegacyKubelet())
+								})
+							})
+							When("the KarpenterMachinePool has no release label", func() {
+								BeforeEach(func() {
+									setKarpenterMachinePoolReleaseLabel(ctx, nil)
+								})
+								It("keeps the hardcoded kubelet configuration on the EC2NodeClass", func() {
+									Expect(reconcileErr).NotTo(HaveOccurred())
+									ExpectUnstructured(getEC2NodeClass(ctx), "spec", "kubelet").To(matchLegacyKubelet())
+								})
+							})
+							When("the KarpenterMachinePool has an invalid release label", func() {
+								BeforeEach(func() {
+									setKarpenterMachinePoolReleaseLabel(ctx, ptr.To("not-a-version"))
+								})
+								It("keeps the hardcoded kubelet configuration on the EC2NodeClass", func() {
+									Expect(reconcileErr).NotTo(HaveOccurred())
+									ExpectUnstructured(getEC2NodeClass(ctx), "spec", "kubelet").To(matchLegacyKubelet())
+								})
 							})
 							When("the KarpenterMachinePool sets an instance store policy", func() {
 								BeforeEach(func() {
@@ -2500,6 +2588,21 @@ var _ = Describe("KarpenterMachinePool reconciler", func() {
 			ExpectUnstructured(ec2nodeclassList.Items[0], "spec", "kubelet", "maxPods").To(BeEquivalentTo(110))
 		})
 
+		When("the KarpenterMachinePool belongs to a CAPA release before v37.0.0", func() {
+			BeforeEach(func() {
+				setKarpenterMachinePoolReleaseLabel(ctx, ptr.To("36.3.0"))
+			})
+
+			It("still passes the KarpenterMachinePool's kubelet configuration to the EC2NodeClass", func() {
+				Expect(reconcileErr).NotTo(HaveOccurred())
+				ExpectUnstructured(getEC2NodeClass(ctx), "spec", "kubelet").To(
+					gstruct.MatchAllKeys(gstruct.Keys{
+						"maxPods": BeEquivalentTo(110),
+					}),
+				)
+			})
+		})
+
 		When("the KarpenterMachinePool sets no kubelet configuration", func() {
 			BeforeEach(func() {
 				karpenterMachinePool := &karpenterinfra.KarpenterMachinePool{}
@@ -2508,7 +2611,7 @@ var _ = Describe("KarpenterMachinePool reconciler", func() {
 				Expect(k8sClient.Update(ctx, karpenterMachinePool)).To(Succeed())
 			})
 
-			It("does not set maxPods on the EC2NodeClass", func() {
+			It("does not set a kubelet configuration on the EC2NodeClass", func() {
 				Expect(reconcileErr).NotTo(HaveOccurred())
 
 				ec2nodeclassList := &unstructured.UnstructuredList{}
@@ -2521,9 +2624,9 @@ var _ = Describe("KarpenterMachinePool reconciler", func() {
 				Expect(k8sClient.List(ctx, ec2nodeclassList)).To(Succeed())
 				Expect(ec2nodeclassList.Items).To(HaveLen(1))
 
-				_, found, err := unstructured.NestedFieldNoCopy(ec2nodeclassList.Items[0].Object, "spec", "kubelet", "maxPods")
+				_, found, err := unstructured.NestedFieldNoCopy(ec2nodeclassList.Items[0].Object, "spec", "kubelet")
 				Expect(err).NotTo(HaveOccurred())
-				Expect(found).To(BeFalse(), "expected no maxPods when the KarpenterMachinePool sets no kubelet configuration")
+				Expect(found).To(BeFalse(), "expected no kubelet configuration when the KarpenterMachinePool sets none")
 			})
 		})
 
