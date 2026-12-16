@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Allow the monitoring agent to scrape the operator metrics.
+
 ## [0.31.0] - 2026-12-16
 
 ### Changed
