@@ -2634,8 +2634,124 @@ var _ = Describe("KarpenterMachinePool reconciler", func() {
 			Expect(reconcileErr).NotTo(HaveOccurred())
 			Expect(s3Client.PutCallCount()).To(BeZero())
 		})
+
+		When("the MachinePool has a bootstrap config, like Flatcar pools with an EKSConfig", func() {
+			const eksBucketName = "eks-cluster-bucket"
+			eksBootstrapContent := []byte(`{"ignition":{"version":"3.4.0"}}`)
+			var dataSecretName string
+
+			BeforeEach(func() {
+				dataSecretName = fmt.Sprintf("%s-flatcar", KarpenterMachinePoolName)
+
+				machinePool := &clusterv1.MachinePool{}
+				Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: KarpenterMachinePoolName}, machinePool)).To(Succeed())
+				machinePool.Spec.Template.Spec.Bootstrap = clusterv1.Bootstrap{
+					ConfigRef: clusterv1.ContractVersionedObjectReference{
+						APIGroup: "bootstrap.cluster.x-k8s.io",
+						Kind:     "EKSConfig",
+						Name:     dataSecretName,
+					},
+				}
+				Expect(k8sClient.Update(ctx, machinePool)).To(Succeed())
+			})
+
+			When("the AWSManagedControlPlane has no S3 bucket", func() {
+				It("returns an error", func() {
+					Expect(reconcileErr).To(MatchError(ContainSubstring("AWSManagedControlPlane.spec.s3Bucket")))
+				})
+			})
+
+			When("the AWSManagedControlPlane has an S3 bucket", func() {
+				BeforeEach(func() {
+					setAWSManagedControlPlaneS3Bucket(ctx, namespace, ClusterName, eksBucketName)
+				})
+
+				It("waits for the bootstrap data secret", func() {
+					Expect(reconcileErr).NotTo(HaveOccurred())
+					Expect(reconcileResult.RequeueAfter).NotTo(BeZero())
+					Expect(s3Client.PutCallCount()).To(BeZero())
+				})
+
+				When("the bootstrap data secret exists", func() {
+					BeforeEach(func() {
+						bootstrapSecret := &v1.Secret{
+							ObjectMeta: ctrl.ObjectMeta{Namespace: namespace, Name: dataSecretName},
+							Data:       map[string][]byte{"value": eksBootstrapContent, "format": []byte("ignition")},
+						}
+						Expect(k8sClient.Create(ctx, bootstrapSecret)).To(Succeed())
+
+						machinePool := &clusterv1.MachinePool{}
+						Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: KarpenterMachinePoolName}, machinePool)).To(Succeed())
+						machinePool.Spec.Template.Spec.Bootstrap.DataSecretName = &dataSecretName
+						Expect(k8sClient.Update(ctx, machinePool)).To(Succeed())
+					})
+
+					It("writes the bootstrap data to the cluster bucket", func() {
+						Expect(reconcileErr).NotTo(HaveOccurred())
+						Expect(s3Client.PutCallCount()).To(Equal(1))
+						_, bucket, key, data := s3Client.PutArgsForCall(0)
+						Expect(bucket).To(Equal(eksBucketName))
+						Expect(key).To(Equal(fmt.Sprintf("%s/%s", controllers.S3ObjectPrefix, KarpenterMachinePoolName)))
+						Expect(data).To(Equal(eksBootstrapContent))
+					})
+
+					It("gives the EC2NodeClass the Custom AMI family and an Ignition stub", func() {
+						Expect(reconcileErr).NotTo(HaveOccurred())
+						ec2NodeClass := getEC2NodeClass(ctx)
+						ExpectUnstructured(ec2NodeClass, "spec", "amiFamily").To(Equal("Custom"))
+						ExpectUnstructured(ec2NodeClass, "spec", "userData").To(ContainSubstring(
+							fmt.Sprintf(`"source":"s3://%s/karpenter-machine-pool/%s"`, eksBucketName, KarpenterMachinePoolName)))
+						ExpectUnstructured(ec2NodeClass, "spec", "kubelet", "maxPods").To(BeEquivalentTo(110))
+					})
+				})
+			})
+		})
 	})
 })
+
+// setAWSManagedControlPlaneS3Bucket sets AWSManagedControlPlane.spec.s3Bucket.name. The field is
+// newer than the CAPA CRDs the tests install, so the CRD schema gets it first.
+func setAWSManagedControlPlaneS3Bucket(ctx context.Context, namespace, name, bucketName string) {
+	crd := &unstructured.Unstructured{}
+	crd.SetGroupVersionKind(schema.GroupVersionKind{Group: "apiextensions.k8s.io", Version: "v1", Kind: "CustomResourceDefinition"})
+	Eventually(func() error {
+		if err := k8sClient.Get(ctx, types.NamespacedName{Name: "awsmanagedcontrolplanes.controlplane.cluster.x-k8s.io"}, crd); err != nil {
+			return err
+		}
+		versions, _, err := unstructured.NestedSlice(crd.Object, "spec", "versions")
+		if err != nil {
+			return err
+		}
+		for i := range versions {
+			version := versions[i].(map[string]interface{})
+			if version["name"] != "v1beta2" {
+				continue
+			}
+			if err := unstructured.SetNestedField(version, map[string]interface{}{
+				"type":                                 "object",
+				"x-kubernetes-preserve-unknown-fields": true,
+			}, "schema", "openAPIV3Schema", "properties", "spec", "properties", "s3Bucket"); err != nil {
+				return err
+			}
+		}
+		if err := unstructured.SetNestedSlice(crd.Object, versions, "spec", "versions"); err != nil {
+			return err
+		}
+		return k8sClient.Update(ctx, crd)
+	}).Should(Succeed())
+
+	// The API server applies the new schema asynchronously, so retry until the field is kept.
+	Eventually(func(g Gomega) {
+		controlPlane := &unstructured.Unstructured{}
+		controlPlane.SetGroupVersionKind(eks.GroupVersion.WithKind("AWSManagedControlPlane"))
+		g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, controlPlane)).To(Succeed())
+		g.Expect(unstructured.SetNestedField(controlPlane.Object, bucketName, "spec", "s3Bucket", "name")).To(Succeed())
+		g.Expect(k8sClient.Update(ctx, controlPlane)).To(Succeed())
+		g.Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, controlPlane)).To(Succeed())
+		got, _, _ := unstructured.NestedString(controlPlane.Object, "spec", "s3Bucket", "name")
+		g.Expect(got).To(Equal(bucketName))
+	}).Should(Succeed())
+}
 
 // ExpectUnstructured digs into u.Object at the given path, asserts that it was found and error‐free, and returns
 // a GomegaAssertion on the raw interface{} value.
