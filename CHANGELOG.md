@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Support Flatcar `KarpenterMachinePool`s on EKS clusters. When the owning MachinePool has a bootstrap config (an `EKSConfig` with the Ignition format), the operator takes the same path as on CAPA clusters: it uploads the bootstrap data to the bucket in `AWSManagedControlPlane.spec.s3Bucket` and gives the EC2NodeClass the `Custom` AMI family with an Ignition stub that points to it. Pools without a bootstrap config keep using AL2023 userdata rendered by Karpenter.
+
 ## [0.31.1] - 2026-12-16
 
 ### Fixed

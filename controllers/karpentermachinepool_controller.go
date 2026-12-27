@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/utils/ptr"
 	capa "sigs.k8s.io/cluster-api-provider-aws/v2/api/v1beta2"
 	eks "sigs.k8s.io/cluster-api-provider-aws/v2/controlplane/eks/api/v1beta2"
 	capalogger "sigs.k8s.io/cluster-api-provider-aws/v2/pkg/logger"
@@ -148,14 +149,17 @@ func (r *KarpenterMachinePoolReconciler) Reconcile(ctx context.Context, req reco
 		return ctrl.Result{}, nil
 	}
 
-	// EKS clusters are described by an AWSManagedControlPlane instead of an AWSCluster. They have
-	// neither an S3 bucket nor a kubeadm bootstrap secret, because Karpenter renders the node
-	// userdata itself there.
+	// EKS clusters are described by an AWSManagedControlPlane instead of an AWSCluster. Their
+	// AL2023 pools have no bootstrap config, because Karpenter renders the nodeadm userdata itself.
+	// Pools with a bootstrap config (EKSConfig with Ignition for Flatcar) take the same path as on
+	// CAPA clusters: the bootstrap data is uploaded to the cluster's S3 bucket and the node gets
+	// an Ignition stub that points to it.
 	var additionalTags capa.Tags
 	var amiFamily, userData *string
 	var identityRefName, region, s3BucketName string
 
 	isEKS := IsEKS(*cluster)
+	usesBootstrapData := !isEKS || machinePool.Spec.Template.Spec.Bootstrap.ConfigRef.IsDefined()
 	if isEKS {
 		awsManagedControlPlane := &eks.AWSManagedControlPlane{}
 		if err := r.client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: cluster.Spec.ControlPlaneRef.Name}, awsManagedControlPlane); err != nil {
@@ -173,11 +177,26 @@ func (r *KarpenterMachinePoolReconciler) Reconcile(ctx context.Context, req reco
 		identityRefName = awsManagedControlPlane.Spec.IdentityRef.Name
 		region = awsManagedControlPlane.Spec.Region
 
-		// Karpenter renders the nodeadm userdata itself from the AMI family, so the EC2NodeClass
-		// carries none of ours.
-		amiFamily = karpenterMachinePool.Spec.EC2NodeClass.AMIFamily
-		if amiFamily == nil {
-			amiFamily = &karpawsv1.AMIFamilyAL2023
+		if usesBootstrapData {
+			bucketName, err := r.getManagedControlPlaneS3BucketName(ctx, cluster)
+			if err != nil {
+				conditions.MarkKarpenterMachinePoolNotReady(karpenterMachinePool, conditions.NotReadyReason, fmt.Sprintf("Failed to get the S3 bucket of the AWSManagedControlPlane: %v", err))
+				karpenterMachinePool.Status.Ready = false
+				return reconcile.Result{}, err
+			}
+			if bucketName == "" {
+				conditions.MarkKarpenterMachinePoolNotReady(karpenterMachinePool, conditions.NotReadyReason, "S3 bucket is required but not configured in AWSManagedControlPlane.spec.s3Bucket")
+				karpenterMachinePool.Status.Ready = false
+				return reconcile.Result{}, errors.New("a MachinePool with a bootstrap config needs a cluster wide object storage configured at `AWSManagedControlPlane.spec.s3Bucket`")
+			}
+			s3BucketName = bucketName
+		} else {
+			// Karpenter renders the nodeadm userdata itself from the AMI family, so the EC2NodeClass
+			// carries none of ours.
+			amiFamily = karpenterMachinePool.Spec.EC2NodeClass.AMIFamily
+			if amiFamily == nil {
+				amiFamily = &karpawsv1.AMIFamilyAL2023
+			}
 		}
 	} else {
 		awsCluster := &capa.AWSCluster{}
@@ -199,8 +218,15 @@ func (r *KarpenterMachinePoolReconciler) Reconcile(ctx context.Context, req reco
 			return reconcile.Result{}, errors.New("a cluster wide object storage configured at `AWSCluster.spec.s3Bucket` is required")
 		}
 
+		additionalTags = awsCluster.Spec.AdditionalTags
+		identityRefName = awsCluster.Spec.IdentityRef.Name
+		region = awsCluster.Spec.Region
+		s3BucketName = awsCluster.Spec.S3Bucket.Name
+	}
+
+	if usesBootstrapData {
 		// Bootstrap data must be available before we can proceed with creating Karpenter resources
-		if machinePool.Spec.Template.Spec.Bootstrap.DataSecretName == nil {
+		if ptr.Deref(machinePool.Spec.Template.Spec.Bootstrap.DataSecretName, "") == "" {
 			conditions.MarkBootstrapDataNotReady(karpenterMachinePool, conditions.BootstrapDataSecretMissingReferenceReason, "Bootstrap data secret reference is not yet available in MachinePool")
 			conditions.MarkKarpenterMachinePoolNotReady(karpenterMachinePool, conditions.NotReadyReason, "Bootstrap data secret reference is not yet available in MachinePool")
 			karpenterMachinePool.Status.Ready = false
@@ -209,11 +235,6 @@ func (r *KarpenterMachinePoolReconciler) Reconcile(ctx context.Context, req reco
 		}
 
 		logger = logger.WithValues("dataSecretName", *machinePool.Spec.Template.Spec.Bootstrap.DataSecretName)
-
-		additionalTags = awsCluster.Spec.AdditionalTags
-		identityRefName = awsCluster.Spec.IdentityRef.Name
-		region = awsCluster.Spec.Region
-		s3BucketName = awsCluster.Spec.S3Bucket.Name
 
 		// The node is handed a hand-built Ignition stub pointing at the bootstrap data in S3, which
 		// only a Custom AMI family can consume.
@@ -280,9 +301,9 @@ func (r *KarpenterMachinePoolReconciler) Reconcile(ctx context.Context, req reco
 		return reconcile.Result{}, err
 	}
 
-	// Reconcile bootstrap data - fetch secret and upload to S3 if changed. On EKS the nodes bootstrap
-	// through nodeadm with userdata is rendered by Karpenter, so there is nothing to upload.
-	if !isEKS {
+	// Reconcile bootstrap data - fetch secret and upload to S3 if changed. EKS AL2023 nodes bootstrap
+	// through nodeadm with userdata rendered by Karpenter, so there is nothing to upload for them.
+	if usesBootstrapData {
 		if err := r.reconcileMachinePoolBootstrapUserData(ctx, logger, karpenterMachinePool, *machinePool.Spec.Template.Spec.Bootstrap.DataSecretName, roleIdentity, region, s3BucketName); err != nil {
 			conditions.MarkBootstrapDataNotReady(karpenterMachinePool, conditions.BootstrapDataUploadFailedReason, fmt.Sprintf("Failed to reconcile bootstrap data: %v", err))
 			conditions.MarkKarpenterMachinePoolNotReady(karpenterMachinePool, conditions.NotReadyReason, fmt.Sprintf("Failed to reconcile bootstrap data: %v", err))
@@ -956,6 +977,22 @@ func (r *KarpenterMachinePoolReconciler) deleteKarpenterResources(ctx context.Co
 	}
 
 	return nil
+}
+
+// getManagedControlPlaneS3BucketName returns the name of the S3 bucket configured in
+// AWSManagedControlPlane.spec.s3Bucket, or an empty string. The field is read from the unstructured
+// object, because it is newer than the CAPA API version this operator is built with.
+func (r *KarpenterMachinePoolReconciler) getManagedControlPlaneS3BucketName(ctx context.Context, cluster *clusterv1.Cluster) (string, error) {
+	controlPlane := &unstructured.Unstructured{}
+	controlPlane.SetGroupVersionKind(eks.GroupVersion.WithKind("AWSManagedControlPlane"))
+	if err := r.client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: cluster.Spec.ControlPlaneRef.Name}, controlPlane); err != nil {
+		return "", fmt.Errorf("failed to get AWSManagedControlPlane referenced in Cluster.spec.controlPlaneRef: %w", err)
+	}
+	name, _, err := unstructured.NestedString(controlPlane.Object, "spec", "s3Bucket", "name")
+	if err != nil {
+		return "", fmt.Errorf("failed to read AWSManagedControlPlane.spec.s3Bucket.name: %w", err)
+	}
+	return name, nil
 }
 
 // generateUserData generates the user data for Ignition configuration.
