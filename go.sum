@@ -76,10 +76,10 @@ github.com/aws/aws-sdk-go-v2/service/timestreamwrite v1.36.2 h1:WOBFjXcpUqBaTwD8
 github.com/aws/aws-sdk-go-v2/service/timestreamwrite v1.36.2/go.mod h1:kpAdSe0IIOtpemotx9tqwPKvDZVbOos0DXckU+qKbJU=
 github.com/aws/karpenter-provider-aws v1.14.1 h1:WGtIQTQcxpElYMdWfWuPwaF2+9muR+hYhPZsTtoY8Gs=
 github.com/aws/karpenter-provider-aws v1.14.1/go.mod h1:CwiZs59GJgelgcBxVd3kqAmbysxCvOhyE16r6r6PYwY=
-github.com/aws/smithy-go v1.33.1 h1:7t53nRpRjJkUFvniULucl3/lo8y4YzUtge8NNShFFy0=
-github.com/aws/smithy-go v1.33.1/go.mod h1:ETKfyR6YQKD5kMM7NCLBFaL1TuQ+X9hLTHdy8IM7JTg=
-github.com/aws/smithy-go/metrics/smithyotelmetrics v1.0.52 h1:B4Kqb0tyIoEdNanjDqOSdUpepYindP8DGK/4fEKd3tw=
-github.com/aws/smithy-go/metrics/smithyotelmetrics v1.0.52/go.mod h1:PthLhcsoJ2xCtX3fenmcg2XFLm0rJH9v5WGyVFOMh9Y=
+github.com/aws/smithy-go v1.34.0 h1:T3Bh5AO/3D1MplDoBds3HW+80XE1NiTfQC/0Xn5diCo=
+github.com/aws/smithy-go v1.34.0/go.mod h1:ETKfyR6YQKD5kMM7NCLBFaL1TuQ+X9hLTHdy8IM7JTg=
+github.com/aws/smithy-go/metrics/smithyotelmetrics v1.0.53 h1:wHV5Aaa1Hjuck+u+/op4GtMePuaNkYd5/7RLqvIGRz4=
+github.com/aws/smithy-go/metrics/smithyotelmetrics v1.0.53/go.mod h1:22Ltn0z5clm0FzFUlRdTJQnqQClsi0nGmaPnE8zn3T8=
 github.com/awslabs/amazon-eks-ami/nodeadm v0.0.0-20240229193347-cfab22a10647 h1:8yRBVsjGmI7qQsPWtIrbWP+XfwHO9Wq7gdLVzjqiZFs=
 github.com/awslabs/amazon-eks-ami/nodeadm v0.0.0-20240229193347-cfab22a10647/go.mod h1:9NafTAUHL0FlMeL6Cu5PXnMZ1q/LnC9X2emLXHsVbM8=
 github.com/awslabs/operatorpkg v0.0.0-20260708223819-4da4c353c5fa h1:SM2D/TaMO79MaSpBvRLm2Ed/SKbGCxuckRJBDDCGUck=
